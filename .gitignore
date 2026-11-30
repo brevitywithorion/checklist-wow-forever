@@ -1,0 +1,14 @@
+# Build output
+*.zip
+.release/
+# Private planning and local notes
+BRIEF.md
+TESTING.md
+INSTALL.md
+research/*.md
+# Editors / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

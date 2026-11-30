@@ -1,0 +1,27 @@
+package-as: Checklist
+
+# The addon lives in the Checklist/ subfolder; it becomes the packaged Checklist/ folder.
+move-folders:
+  Checklist/Checklist: Checklist
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+ignore:
+  - spec
+  - tests
+  - tools
+  - research
+  - curseforge
+  - .github
+  - "*.zip"
+  - BRIEF.md
+  - TESTING.md
+  - INSTALL.md
+  - RELEASING.md
+  - README.md
+  - LICENSE
+  - .pkgmeta
+  - .gitignore
+  - CHANGELOG.md

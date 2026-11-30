@@ -293,8 +293,34 @@ local function laneIds(ns, ctx, lane)
     return ids(list)
 end
 
+-- SavedVariables keep plain tables only. A reload is a fresh namespace plus InitDB.
+local function plainCopy(v, seen)
+    if type(v) ~= "table" then return v end
+    if seen[v] then return seen[v] end
+    local out = {}
+    seen[v] = out
+    for k, val in pairs(v) do
+        if type(k) == "string" or type(k) == "number" then
+            local tv = type(val)
+            if tv == "table" then out[k] = plainCopy(val, seen)
+            elseif tv == "string" or tv == "number" or tv == "boolean" then out[k] = val end
+        end
+    end
+    return out
+end
+
+local function reloadDB(db)
+    local ns2 = H.load(FILES)
+    -- SavedVariables are a real global. The spec file does not share that name
+    -- with the addon chunk, so the copy has to land on _G.
+    _G.ChecklistDB = plainCopy(db, {})
+    ns2.InitDB()
+    return ns2
+end
+
 describe("unpin and order", function()
     local ns, state, char, ctx
+    after_each(function() _G.ChecklistDB = nil end)
     before_each(function()
         ns = fresh()
         ns.Probe, state = H.probe()
@@ -363,6 +389,95 @@ describe("unpin and order", function()
         local at
         for i, id in ipairs(restored) do if id == custom.id then at = i end end
         assert.is_true(at ~= nil and at > 1)
+    end)
+
+    it("saves drag order per character, restores on pin, and survives a reload", function()
+        local beforeCount = #ns.BuildBoard(ctx)
+        state.items[16309] = 1
+        local customA = assert(ns.AddCustom(char, "Bring oils", "note", nil, "CUSTOM"))
+        local customB = assert(ns.AddCustom(char, "Second errand", "", nil, "CUSTOM"))
+        assert.equal(beforeCount + 2, #ns.BuildBoard(ctx))
+        assert.equal(2, #char.custom)
+
+        -- A built-in and a custom card both leave the default order.
+        assert.truthy(ns.PlaceCard(char, "ATTUNE", attune(ns, ctx), "hyjal_staff", 1, false))
+        local customs = {}
+        for _, c in ipairs(ns.BuildBoard(ctx)) do
+            if c.lane == "CUSTOM" then customs[#customs + 1] = c end
+        end
+        assert.truthy(ns.PlaceCard(char, "CUSTOM", customs, customB.id, 1, false))
+        assert.equal("hyjal_staff", laneIds(ns, ctx, "ATTUNE")[1])
+        assert.same({ customB.id, customA.id }, { laneIds(ns, ctx, "CUSTOM")[1], laneIds(ns, ctx, "CUSTOM")[2] })
+
+        -- Unpin keeps the card, its auto tick, and a manual tick. Pin puts it back.
+        assert.is_true(ns.SetUnpinned(char, "ony_a", true))
+        assert.is_true(ns.ToggleManual(char, "key_dm", NOW))
+        local _, tucked = ns.BuildBoard(ctx)
+        assert.equal(beforeCount + 2, #ns.BuildBoard(ctx))
+        assert.is_not_nil(tucked.ony_a.goal)
+        assert.equal(ns.DONE, tucked.ony_a.state)
+        assert.is_true(tucked.ony_a.hidden)
+        assert.equal(ns.DONE, tucked.key_dm.state)
+        assert.is_false(ns.SetUnpinned(char, "ony_a", false))
+        local _, restored = ns.BuildBoard(ctx)
+        assert.is_false(restored.ony_a.hidden)
+        assert.equal(ns.DONE, restored.ony_a.state)
+        assert.equal(ns.DONE, restored.key_dm.state)
+
+        -- Tucked card keeps its slot, then pin puts that same slot back on the lane.
+        ns.SetUnpinned(char, "hyjal_story", true)
+        local storyAt
+        for i, id in ipairs(char.order.ATTUNE) do if id == "hyjal_story" then storyAt = i end end
+        assert.is_not_nil(storyAt)
+        assert.truthy(ns.MoveCard(char, "ATTUNE", attune(ns, ctx), "hyjal_post", 1, false))
+        assert.equal("hyjal_story", char.order.ATTUNE[storyAt])
+        assert.is_false(ns.SetUnpinned(char, "hyjal_story", false))
+        local _, slotted = ns.BuildBoard(ctx)
+        assert.is_false(slotted.hyjal_story.hidden)
+        assert.equal("hyjal_story", laneIds(ns, ctx, "ATTUNE")[storyAt])
+
+        local other = ns.NewChar()
+        local ctxB = { char = other, faction = "Horde", class = "MAGE", race = "Orc", now = NOW }
+        assert.truthy(ns.PlaceCard(other, "ATTUNE", attune(ns, ctxB), "ony_h", 1, false))
+        assert.not_equal(char.order.ATTUNE[1], other.order.ATTUNE[1])
+        assert.is_nil(other.hidden.ony_a)
+
+        local ns2 = reloadDB({
+            version = 1,
+            chars = { ["Asha Brightvale"] = char, ["Bren Holt"] = other },
+            guild = {}, options = {}, seenQuests = {},
+        })
+        local a = ns2.db.chars["Asha Brightvale"]
+        local b = ns2.db.chars["Bren Holt"]
+        assert.same(char.order.ATTUNE, a.order.ATTUNE)
+        assert.same(char.order.CUSTOM, a.order.CUSTOM)
+        assert.same(other.order.ATTUNE, b.order.ATTUNE)
+        assert.not_equal(a.order.ATTUNE[1], b.order.ATTUNE[1])
+        assert.is_nil(a.hidden.ony_a)
+        assert.is_nil(b.hidden.hyjal_story)
+        assert.equal(NOW, a.manual.key_dm)
+        assert.equal("Bring oils", a.custom[1].title)
+        assert.equal(2, #a.custom)
+
+        local probe, state2 = H.probe()
+        ns2.Probe = probe
+        state2.items[16309] = 1
+        local ctx2 = { char = a, faction = "Alliance", class = "WARRIOR", race = "Human", now = NOW }
+        local _, got = ns2.BuildBoard(ctx2)
+        assert.equal(ns2.DONE, got.ony_a.state)
+        assert.is_false(got.ony_a.hidden)
+        assert.equal(ns2.DONE, got.key_dm.state)
+        assert.equal("hyjal_staff", laneIds(ns2, ctx2, "ATTUNE")[1])
+        assert.equal(customB.id, laneIds(ns2, ctx2, "CUSTOM")[1])
+        assert.equal(customA.id, laneIds(ns2, ctx2, "CUSTOM")[2])
+
+        ns2.SetUnpinned(a, "hyjal_post", true)
+        assert.is_true(ns2.ResetOrder(a))
+        assert.is_nil(next(a.order))
+        assert.is_true(ns2.IsUnpinned(a, "hyjal_post"))
+        assert.equal(NOW, a.manual.key_dm)
+        local top = laneIds(ns2, ctx2, "ATTUNE")
+        assert.same({ "hyjal_post", "hyjal_story", "hyjal_staff" }, { top[1], top[2], top[3] })
     end)
 
     it("drops junk from a saved order and forgets a deleted custom card", function()

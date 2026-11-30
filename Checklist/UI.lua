@@ -1,6 +1,7 @@
 -- Checklist board UI: movable/resizable frame, Next 3 plan, swimlanes of cards
 -- with 3 detail levels, guild board viewer, suggestion inbox. Attune-like look:
 -- dark parchment panels, gold borders, an icon on every row.
+-- v0.1.4: unpin tucks a card into a strip; drag reorders within a lane.
 local _, ns = ...
 
 local LANE_W = 176
@@ -78,7 +79,9 @@ function ns.ShowMenu(anchor, items)
         menu.buttons = {}
     end
     for _, b in ipairs(menu.buttons) do b:Hide() end
-    local width = 150
+    local width = 168
+    for _, item in ipairs(items) do width = math.max(width, 24 + #item.text * 6) end
+    width = math.min(width, 280)
     for i, item in ipairs(items) do
         local b = menu.buttons[i]
         if not b then
@@ -233,13 +236,16 @@ local function CardMenu(card)
         return
     end
     if not char then return end
+    local tucked = card.hidden and not ns.showHidden
     local items = {
         { text = card.pinned and "Unpin from Next 3" or "Pin to Next 3", func = function() ns.TogglePin(char, card.id) ns.Refresh() end },
         { text = char.manual[card.id] and "Undo manual tick" or "Mark done", func = function() ns.ToggleManual(char, card.id) ns.Refresh() end },
-        { text = card.hidden and "Unhide" or "Hide card", func = function()
-            char.hidden[card.id] = (not char.hidden[card.id]) or nil
+        { text = card.hidden and "Pin" or "Unpin", func = function()
+            ns.SetUnpinned(char, card.id, not card.hidden)
             ns.Refresh()
         end },
+        { text = "Move up", disabled = tucked, func = function() ns.NudgeCard(card, -1) end },
+        { text = "Move down", disabled = tucked, func = function() ns.NudgeCard(card, 1) end },
     }
     table.insert(items, 1, { text = "Edit card", func = function() ns.OpenEditor(card) end })
     if card.goal.custom then
@@ -279,9 +285,57 @@ local function NewCard(parent)
     f.bar = f:CreateTexture(nil, "ARTWORK")
     f.bar:SetColorTexture(0.93, 0.78, 0.38, 1)
     f.bar:SetHeight(3)
+    f.pin = CreateFrame("Button", nil, f, "BackdropTemplate")
+    Above(f.pin, f, 2)
+    f.pin:SetSize(16, 16)
+    f.pin:SetPoint("TOPRIGHT", -4, -4)
+    Backdrop(f.pin, { 0.16, 0.12, 0.06, 1 }, GOLD)
+    f.pin.icon = f.pin:CreateTexture(nil, "ARTWORK")
+    f.pin.icon:SetSize(12, 12)
+    f.pin.icon:SetPoint("CENTER")
+    f.pin.icon:SetTexture("Interface\\COMMON\\FavoritesIcon")
+    f.pin:SetScript("OnClick", function(self)
+        local card = self:GetParent().card
+        if not card or ns.viewing then return end
+        local char = ns.Me()
+        if not char then return end
+        ns.SetUnpinned(char, card.id, not card.hidden)
+        ns.Refresh()
+    end)
+    f.pin:SetScript("OnEnter", function(self)
+        if self.SetBackdropColor then self:SetBackdropColor(0.32, 0.22, 0.08, 1) end
+        local card = self:GetParent().card
+        local title = (card and card.hidden) and "Pin" or "Unpin"
+        local line = (card and card.hidden) and "Put this card back in its lane."
+            or "Tuck this card into the Unpinned strip. Progress stays on this character."
+        if type(GameTooltip) == "table" and GameTooltip.SetOwner then
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(title, GOLD[1], GOLD[2], GOLD[3], 1, true)
+            GameTooltip:AddLine(line, 0.8, 0.75, 0.6, true)
+            GameTooltip:Show()
+        end
+    end)
+    f.pin:SetScript("OnLeave", function(self)
+        if self.SetBackdropColor then self:SetBackdropColor(0.16, 0.12, 0.06, 1) end
+        if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+    end)
+    f:SetMovable(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self)
+        if ns.viewing or not self.card then return end
+        if ns.BeginCardDrag(self) then self.suppressClick = true end
+    end)
+    f:SetScript("OnDragStop", function(self)
+        if ns.drag then ns.EndCardDrag(true) end
+        if C_Timer and C_Timer.After then
+            local frame = self
+            C_Timer.After(0.15, function() frame.suppressClick = nil end)
+        end
+    end)
     f:SetScript("OnClick", function(self, mouse)
         local card = self.card
         if not card then return end
+        if self.suppressClick then self.suppressClick = nil return end
         if mouse == "RightButton" then CardMenu(card) return end
         local d = ns.detail[card.id] or 1
         if IsShiftKeyDown and IsShiftKeyDown() then d = 3 else d = d % 3 + 1 end
@@ -294,7 +348,8 @@ local function NewCard(parent)
         GameTooltip:SetText(self.card.goal.title, GOLD[1], GOLD[2], GOLD[3], 1, true)
         if self.card.goal.unverified then GameTooltip:AddLine("IDs not yet confirmed on Forever.", 1, 0.5, 0.3, true) end
         if self.card.goal.from then GameTooltip:AddLine("Suggested by " .. self.card.goal.from, 0.6, 0.8, 1, true) end
-        GameTooltip:AddLine("Click: more detail. Shift-click: full. Right-click: options.", 0.8, 0.75, 0.6, true)
+        if self.card.hidden then GameTooltip:AddLine("Unpinned on this character. Pin puts it back.", 0.75, 0.65, 0.4, true) end
+        GameTooltip:AddLine("Click: more detail. Shift-click: full. Drag to reorder. Right-click: options.", 0.8, 0.75, 0.6, true)
         GameTooltip:Show()
     end)
     f:SetScript("OnLeave", function() if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end end)
@@ -308,14 +363,24 @@ local function FillCard(f, card, width)
     local g = card.goal
     local d = ns.detail[card.id] or 1
     f:SetWidth(width)
+    if f.SetAlpha then f:SetAlpha(ns.drag and ns.drag.id == card.id and 0.4 or 1) end
     f.icon:SetTexture(g.icon or (ns.LANES[ns.LANE_INDEX[card.lane] or 7] or {}).icon or "Interface\\Icons\\INV_Misc_QuestionMark")
     if f.icon.SetDesaturated then f.icon:SetDesaturated(card.state == 2) end
     local prefix = (card.pinned and TEX_PIN or "") .. (card.blocked and TEX_LOCK or "")
     local title = g.title or card.id
     if g.custom and g.from then title = title .. " |cff99ccff*|r" end
-    f.title:SetWidth(width - 34)
+    local titleW = width - (ns.viewing and 34 or 54)
+    f.title:SetWidth(titleW)
     f.title:SetText(prefix .. (card.state == 2 and ("|cff88aa88" .. title .. "|r") or title))
-    f.right:SetWidth(width - 34)
+    f.right:SetWidth(titleW)
+    if f.pin then
+        f.pin:SetShown(not ns.viewing)
+        if f.pin.icon and f.pin.icon.SetDesaturated then f.pin.icon:SetDesaturated(card.hidden and true or false) end
+        if f.pin.SetBackdropBorderColor then
+            local tint = card.hidden and { 0.45, 0.55, 0.35, 1 } or GOLD
+            f.pin:SetBackdropBorderColor(tint[1], tint[2], tint[3], 1)
+        end
+    end
     f.right:SetText("|cffbfae8a" .. (card.text or STATE_TEXT[card.state] or "") .. "|r")
     local border = card.blocked and { 0.6, 0.25, 0.2, 1 } or STATE_BORDER[card.state] or STATE_BORDER[0]
     if f.SetBackdropBorderColor then f:SetBackdropBorderColor(border[1], border[2], border[3], 1) end
@@ -399,6 +464,41 @@ local function LaneColumn(parent, index)
     col.content:SetSize(LANE_W - 30, 10)
     col.scroll:SetScrollChild(col.content)
     col.cards = {}
+    col.headerBtn = CreateFrame("Button", nil, col)
+    Above(col.headerBtn, col, 3)
+    col.headerBtn:SetPoint("TOPLEFT", 0, 0)
+    col.headerBtn:SetPoint("TOPRIGHT", 0, 0)
+    col.headerBtn:SetHeight(22)
+    col.headerBtn:RegisterForClicks("RightButtonUp")
+    col.headerBtn:SetScript("OnClick", function()
+        if ns.viewing or not col.laneKey then return end
+        local laneKey = col.laneKey
+        ns.ShowMenu(nil, {
+            { text = "Reset order in this lane", func = function()
+                local char = ns.Me()
+                if not char then return end
+                ns.ResetOrder(char, laneKey)
+                ns.Print("Lane order reset. Unpinned cards stay unpinned.")
+                ns.Refresh()
+            end },
+            { text = "Reset all card order", func = function()
+                local char = ns.Me()
+                if not char then return end
+                ns.ResetOrder(char)
+                ns.Print("Card order reset. Unpinned cards stay unpinned.")
+                ns.Refresh()
+            end },
+        })
+    end)
+    col.headerBtn:SetScript("OnEnter", function()
+        if ns.viewing or type(GameTooltip) ~= "table" or not GameTooltip.SetOwner then return end
+        GameTooltip:SetOwner(col.headerBtn, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Right-click to reset card order", GOLD[1], GOLD[2], GOLD[3], 1, true)
+        GameTooltip:Show()
+    end)
+    col.headerBtn:SetScript("OnLeave", function()
+        if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+    end)
     return col
 end
 
@@ -507,6 +607,26 @@ function ns.CreateFrame()
     grip:SetScript("OnMouseDown", function() f:StartSizing("BOTTOMRIGHT") end)
     grip:SetScript("OnMouseUp", function() f:StopMovingOrSizing() SaveGeometry(f) ns.Render() end)
     f:SetScript("OnSizeChanged", function() if f:IsShown() and not ns.rendering then ns.RequestRefresh(0.05) end end)
+
+    f.strip = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    Above(f.strip, f, 3)
+    Backdrop(f.strip, { 0.08, 0.06, 0.04, 0.95 }, DIM)
+    f.strip.label = f.strip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    f.strip.label:SetPoint("LEFT", 8, 0)
+    f.strip.label:SetJustifyH("LEFT")
+    f.strip.scroll = CreateFrame("ScrollFrame", nil, f.strip)
+    Above(f.strip.scroll, f.strip, 1)
+    f.strip.scroll:SetPoint("TOPLEFT", 96, -5)
+    f.strip.scroll:SetPoint("BOTTOMRIGHT", -6, 5)
+    f.strip.child = CreateFrame("Frame", nil, f.strip.scroll)
+    f.strip.child:SetSize(10, 24)
+    f.strip.scroll:SetScrollChild(f.strip.child)
+    f.strip.chips = {}
+    f.strip:EnableMouseWheel(true)
+    f.strip.scroll:EnableMouseWheel(true)
+    f.strip:SetScript("OnMouseWheel", function(_, delta) ns.ScrollStrip(delta) end)
+    f.strip.scroll:SetScript("OnMouseWheel", function(_, delta) ns.ScrollStrip(delta) end)
+    f.strip:Hide()
     return f
 end
 
@@ -516,16 +636,321 @@ function ns.VisibleLaneCount()
     return math.max(1, math.min(#ns.LANES, math.floor((w - 50) / (LANE_W + 4))))
 end
 
-local function SortLane(a, b)
-    local da, db = a.state == 2 and 1 or 0, b.state == 2 and 1 or 0
-    if da ~= db then return da < db end
-    local ba, bb = a.blocked and 1 or 0, b.blocked and 1 or 0
-    if ba ~= bb then return ba < bb end
-    if (a.pinned ~= nil) ~= (b.pinned ~= nil) then return a.pinned ~= nil end
-    if a.state ~= b.state then return a.state > b.state end
-    local pa, pb = a.goal.prio or 0, b.goal.prio or 0
-    if pa ~= pb then return pa > pb end
-    return a.id < b.id
+function ns.CardsInLane(lane)
+    local list = {}
+    local cards = ns.BuildBoard(ns.MyContext())
+    for _, c in ipairs(cards) do
+        if c.lane == lane then list[#list + 1] = c end
+    end
+    return list
+end
+
+function ns.NudgeCard(card, delta)
+    local char = ns.Me()
+    if not char or not card then return end
+    if card.hidden and not ns.showHidden then
+        return ns.Print("Pin the card back before moving it.")
+    end
+    local ok, err = ns.MoveCard(char, card.lane, ns.CardsInLane(card.lane), card.id, delta, ns.showHidden)
+    if not ok and err == "edge" then
+        ns.Print(delta < 0 and "Already at the top of the lane." or "Already at the bottom of the lane.")
+    elseif ok then
+        ns.Refresh()
+    end
+end
+
+function ns.ScrollStrip(delta)
+    local strip = ns.frame and ns.frame.strip
+    local scroll = strip and strip.scroll
+    if not scroll or not scroll.GetHorizontalScroll or not scroll.SetHorizontalScroll then return end
+    local cur = scroll:GetHorizontalScroll() or 0
+    local childW = strip.child and strip.child.GetWidth and strip.child:GetWidth() or 0
+    local viewW = scroll.GetWidth and scroll:GetWidth() or 0
+    local maxScroll = math.max((childW or 0) - (viewW or 0), 0)
+    local step = (delta or 0) > 0 and -48 or 48
+    scroll:SetHorizontalScroll(math.max(0, math.min(maxScroll, cur + step)))
+end
+
+local function LaneBorder(col, color)
+    if col and col.SetBackdropBorderColor then
+        col:SetBackdropBorderColor(color[1], color[2], color[3], color[4] or 1)
+    end
+end
+
+local function EnsureDragVisuals()
+    if ns.dragGhost then return end
+    local ghost = CreateFrame("Frame", "ChecklistDragGhost", UIParent, "BackdropTemplate")
+    ghost:SetFrameStrata("TOOLTIP")
+    ghost:SetFrameLevel(200)
+    Backdrop(ghost, { 0.12, 0.09, 0.05, 0.94 }, GOLD)
+    ghost:SetSize(180, 32)
+    ghost.icon = ghost:CreateTexture(nil, "ARTWORK")
+    ghost.icon:SetSize(18, 18)
+    ghost.icon:SetPoint("LEFT", 6, 0)
+    ghost.title = ghost:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    ghost.title:SetPoint("LEFT", ghost.icon, "RIGHT", 6, 0)
+    ghost.title:SetPoint("RIGHT", -8, 0)
+    ghost.title:SetJustifyH("LEFT")
+    ghost.title:SetWordWrap(false)
+    ghost:SetScript("OnUpdate", function() ns.UpdateCardDrag() end)
+    ghost:Hide()
+    ns.dragGhost = ghost
+
+    local line = CreateFrame("Frame", "ChecklistDropLine", UIParent, "BackdropTemplate")
+    line:SetFrameStrata("TOOLTIP")
+    line:SetFrameLevel(180)
+    line:SetHeight(4)
+    Backdrop(line, { 0.98, 0.86, 0.35, 1 }, { 1, 0.95, 0.6, 1 })
+    line.bar = line:CreateTexture(nil, "ARTWORK")
+    line.bar:SetColorTexture(0.98, 0.86, 0.35, 1)
+    line.bar:SetPoint("TOPLEFT", 0, 0)
+    line.bar:SetPoint("BOTTOMRIGHT", 0, 0)
+    line:Hide()
+    ns.dropLine = line
+end
+
+local function CursorIn(frame)
+    if not frame or not frame.GetLeft or not GetCursorPosition then return false end
+    local left, right = frame:GetLeft(), frame:GetRight()
+    local top, bottom = frame:GetTop(), frame:GetBottom()
+    if type(left) ~= "number" or type(right) ~= "number" or type(top) ~= "number" or type(bottom) ~= "number" then
+        return false
+    end
+    local scale = (frame.GetEffectiveScale and frame:GetEffectiveScale()) or 1
+    if type(scale) ~= "number" or scale == 0 then scale = 1 end
+    local x, y = GetCursorPosition()
+    if type(x) ~= "number" or type(y) ~= "number" then return false end
+    x, y = x / scale, y / scale
+    return x >= left and x <= right and y >= bottom and y <= top, y
+end
+
+function ns.BeginCardDrag(cardFrame)
+    if ns.viewing or not cardFrame or not cardFrame.card or ns.drag then return end
+    EnsureDragVisuals()
+    local card = cardFrame.card
+    local col = cardFrame.laneCol
+    if not col then return end
+    ns.drag = { id = card.id, lane = card.lane, col = col, frame = cardFrame, sourceIndex = nil, dest = nil, inside = false }
+    cardFrame.suppressClick = true
+    if cardFrame.SetAlpha then cardFrame:SetAlpha(0.4) end
+    local ghost = ns.dragGhost
+    ghost.icon:SetTexture(card.goal.icon or (ns.LANES[ns.LANE_INDEX[card.lane] or 7] or {}).icon
+        or "Interface\\Icons\\INV_Misc_QuestionMark")
+    ghost.title:SetText(card.goal.title or card.id)
+    local w = cardFrame.GetWidth and cardFrame:GetWidth() or 180
+    if type(w) == "number" then ghost:SetWidth(math.max(120, w)) end
+    ghost:Show()
+    LaneBorder(col, GOLD)
+    -- The button is still down here; the mouse-up check is for later frames.
+    ns.drag.hold = true
+    ns.UpdateCardDrag()
+    if ns.drag then ns.drag.hold = nil end
+    return true
+end
+
+function ns.UpdateCardDrag()
+    local drag = ns.drag
+    local ghost = ns.dragGhost
+    if not drag or not ghost or not ghost:IsShown() then return end
+    if not drag.hold and IsMouseButtonDown and not IsMouseButtonDown("LeftButton") then
+        ns.EndCardDrag(true)
+        return
+    end
+    local scale = (UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+    if type(scale) ~= "number" or scale == 0 then scale = 1 end
+    local x, y = GetCursorPosition()
+    if type(x) == "number" and type(y) == "number" then
+        ghost:ClearAllPoints()
+        ghost:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / scale, y / scale + 14)
+    end
+    local col = drag.col
+    local inside, cy = CursorIn(col)
+    drag.inside = inside and true or false
+    if ghost.SetBackdropBorderColor then
+        if drag.inside then ghost:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
+        else ghost:SetBackdropBorderColor(0.65, 0.22, 0.16, 1) end
+    end
+    local line = ns.dropLine
+    if not drag.inside or type(cy) ~= "number" then
+        drag.dest = nil
+        if line then line:Hide() end
+        return
+    end
+    local frames = {}
+    for _, cf in ipairs(col.cards or {}) do
+        if cf:IsShown() and cf.card then frames[#frames + 1] = cf end
+    end
+    local sourceIndex
+    for i, cf in ipairs(frames) do
+        if cf.card.id == drag.id then sourceIndex = i break end
+    end
+    local dropIndex = #frames + 1
+    for i, cf in ipairs(frames) do
+        local top, bottom = cf:GetTop(), cf:GetBottom()
+        if type(top) == "number" and type(bottom) == "number" and cy >= (top + bottom) / 2 then
+            dropIndex = i
+            break
+        end
+    end
+    local dest = dropIndex
+    if sourceIndex and dropIndex > sourceIndex then dest = dropIndex - 1 end
+    drag.sourceIndex = sourceIndex
+    drag.dest = dest
+    if line and #frames > 0 then
+        line:SetParent(col.content)
+        line:ClearAllPoints()
+        local anchor = frames[dropIndex]
+        if anchor then
+            line:SetPoint("BOTTOMLEFT", anchor, "TOPLEFT", 0, 0)
+            line:SetPoint("BOTTOMRIGHT", anchor, "TOPRIGHT", 0, 0)
+        else
+            local last = frames[#frames]
+            line:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, -2)
+            line:SetPoint("TOPRIGHT", last, "BOTTOMRIGHT", 0, -2)
+        end
+        line:SetHeight(4)
+        Above(line, col.content, 6)
+        line:Show()
+    elseif line then
+        line:Hide()
+    end
+    local scroll = col.scroll
+    if scroll and scroll.GetVerticalScroll and scroll.SetVerticalScroll then
+        local sTop, sBot = scroll:GetTop(), scroll:GetBottom()
+        if type(sTop) == "number" and type(sBot) == "number" then
+            local cur = scroll:GetVerticalScroll() or 0
+            local range = (scroll.GetVerticalScrollRange and scroll:GetVerticalScrollRange()) or 0
+            if type(range) ~= "number" then range = 0 end
+            if cy > sTop - 18 then scroll:SetVerticalScroll(math.max(0, cur - 14))
+            elseif cy < sBot + 18 then scroll:SetVerticalScroll(math.min(range, cur + 14)) end
+        end
+    end
+end
+
+function ns.EndCardDrag(commit)
+    local drag = ns.drag
+    if not drag then return end
+    ns.drag = nil
+    if ns.dragGhost then ns.dragGhost:Hide() end
+    if ns.dropLine then ns.dropLine:Hide() end
+    if drag.frame and drag.frame.SetAlpha then drag.frame:SetAlpha(1) end
+    LaneBorder(drag.col, DIM)
+    local moved = commit and drag.inside and drag.dest and drag.sourceIndex and drag.dest ~= drag.sourceIndex
+    if moved then
+        local char = ns.Me()
+        if char then
+            ns.PlaceCard(char, drag.lane, ns.CardsInLane(drag.lane), drag.id, drag.dest, ns.showHidden)
+        end
+    end
+    ns.Refresh()
+end
+
+local function CollectUnpinned(char, cards)
+    local byLane = {}
+    for _, c in ipairs(cards) do
+        if c.hidden then
+            byLane[c.lane] = byLane[c.lane] or {}
+            table.insert(byLane[c.lane], c)
+        end
+    end
+    local out = {}
+    for _, lane in ipairs(ns.LANES) do
+        local list = byLane[lane.key]
+        if list then
+            ns.SortCards(char, lane.key, list)
+            for _, c in ipairs(list) do out[#out + 1] = c end
+        end
+    end
+    return out
+end
+
+local function NewChip(parent)
+    local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
+    Above(b, parent, 2)
+    b:SetHeight(24)
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    Backdrop(b, { 0.12, 0.09, 0.05, 1 }, { 0.55, 0.42, 0.18, 1 })
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetSize(16, 16)
+    b.icon:SetPoint("LEFT", 4, 0)
+    b.title = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    b.title:SetPoint("LEFT", 24, 0)
+    b.title:SetPoint("RIGHT", -6, 0)
+    b.title:SetJustifyH("LEFT")
+    b.title:SetWordWrap(false)
+    b:SetScript("OnClick", function(self, mouse)
+        local card = self.card
+        if not card then return end
+        if mouse == "RightButton" then CardMenu(card) return end
+        local char = ns.Me()
+        if not char then return end
+        ns.SetUnpinned(char, card.id, false)
+        ns.Refresh()
+    end)
+    b:SetScript("OnEnter", function(self)
+        if self.SetBackdropBorderColor then self:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1) end
+        if not self.card or type(GameTooltip) ~= "table" or not GameTooltip.SetOwner then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(self.card.goal.title or self.card.id, GOLD[1], GOLD[2], GOLD[3], 1, true)
+        GameTooltip:AddLine("Unpinned on this character. Click to pin it back. Progress is unchanged.", 0.8, 0.75, 0.6, true)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function(self)
+        if self.SetBackdropBorderColor then self:SetBackdropBorderColor(0.55, 0.42, 0.18, 1) end
+        if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+    end)
+    b:EnableMouseWheel(true)
+    b:SetScript("OnMouseWheel", function(_, delta) ns.ScrollStrip(delta) end)
+    return b
+end
+
+local function FillChip(b, card)
+    b.card = card
+    local g = card.goal
+    local title = g.title or card.id
+    if #title > 28 then title = title:sub(1, 27) .. "..." end
+    b.icon:SetTexture(g.icon or (ns.LANES[ns.LANE_INDEX[card.lane] or 7] or {}).icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+    if b.icon.SetDesaturated then b.icon:SetDesaturated(card.state == 2) end
+    b.title:SetText(card.state == 2 and ("|cff88aa88" .. title .. "|r") or title)
+    local border = STATE_BORDER[card.state] or STATE_BORDER[0]
+    if b.SetBackdropBorderColor then b:SetBackdropBorderColor(border[1], border[2], border[3], 1) end
+    local w = math.max(96, math.min(190, 36 + #title * 5))
+    b:SetWidth(w)
+    b:Show()
+    return w
+end
+
+local function RenderStrip(f, char, cards)
+    local strip = f.strip
+    if not strip then return 0 end
+    local list = (not ns.viewing) and CollectUnpinned(char, cards) or {}
+    local show = #list > 0 and not ns.showHidden
+    if not show then
+        strip:Hide()
+        return 0
+    end
+    strip.label:SetText("|cffe6c35cUnpinned|r  " .. #list)
+    local x = 0
+    for i, c in ipairs(list) do
+        local chip = strip.chips[i]
+        if not chip then chip = NewChip(strip.child) strip.chips[i] = chip end
+        local w = FillChip(chip, c)
+        chip:ClearAllPoints()
+        chip:SetPoint("LEFT", strip.child, "LEFT", x, 0)
+        x = x + w + 4
+    end
+    for i = #list + 1, #strip.chips do strip.chips[i]:Hide() end
+    strip.child:SetSize(math.max(x, 1), 24)
+    if strip._count ~= #list and strip.scroll.SetHorizontalScroll then
+        strip.scroll:SetHorizontalScroll(0)
+    end
+    strip._count = #list
+    strip:ClearAllPoints()
+    strip:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 10, STATUS_H + 2)
+    strip:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -10, STATUS_H + 2)
+    strip:SetHeight(28)
+    strip:Show()
+    return 32
 end
 
 function ns.Render()
@@ -563,7 +988,9 @@ function ns.Render()
         b:SetShown(c ~= nil or i == 1)
     end
 
-    -- lanes
+    -- lanes. Unpinned cards leave the lane (unless "show unpinned in lanes" is on)
+    -- and sit in the strip so the rest of the board has the room.
+    local stripH = RenderStrip(f, char, cards)
     local byLane = {}
     for _, c in ipairs(cards) do
         if ns.showHidden or not c.hidden then
@@ -574,7 +1001,7 @@ function ns.Render()
     local visible = ns.VisibleLaneCount()
     ns.laneOffset = math.max(0, math.min(ns.laneOffset, #ns.LANES - visible))
     local top = HEADER_H + PLAN_H + 8
-    local laneH = f:GetHeight() - top - STATUS_H - 10
+    local laneH = f:GetHeight() - top - STATUS_H - 10 - stripH
     local laneW = math.floor((f:GetWidth() - 50 - (visible - 1) * 4) / visible)
     f.prev:ClearAllPoints()
     f.prev:SetPoint("TOPLEFT", 4, -(top + laneH / 2 - 10))
@@ -592,8 +1019,9 @@ function ns.Render()
             col:Show()
             col.headIcon:SetTexture(lane.icon)
             col.head:SetText(lane.label)
+            col.laneKey = lane.key
             local list = byLane[lane.key] or {}
-            table.sort(list, SortLane)
+            ns.SortCards(ns.viewing and nil or char, lane.key, list)
             local done = 0
             for _, c in ipairs(list) do if c.state == 2 then done = done + 1 end end
             col.count:SetText(done .. "/" .. #list)
@@ -602,6 +1030,7 @@ function ns.Render()
             for j, c in ipairs(list) do
                 local cf = col.cards[j]
                 if not cf then cf = NewCard(col.content) col.cards[j] = cf end
+                cf.laneCol = col
                 cf:ClearAllPoints()
                 cf:SetPoint("TOPLEFT", col.content, "TOPLEFT", 0, -y)
                 y = y + FillCard(cf, c, cw) + 4
@@ -820,7 +1249,7 @@ function ns.OpenEditor(card)
     if not ns.editor then
         ns.editor = SidePanel("ChecklistEditor", "Edit card")
         local p = ns.editor
-        p:SetHeight(270)
+        p:SetHeight(318)
         p.titleBox = Field(p, "Title", -38, ns.TITLE_MAX)
         p.noteBox = Field(p, "Note", -84, ns.EDIT_NOTE_MAX)
         local laneText = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -837,8 +1266,31 @@ function ns.OpenEditor(card)
             p.doneBtn.label:SetText(p.done and "[x] Ticked done" or "[  ] Tick done")
         end)
         p.doneBtn:SetPoint("TOPLEFT", 60, -156)
+        local pinText = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        pinText:SetPoint("TOPLEFT", 14, -184)
+        pinText:SetText("Board")
+        p.pinBtn = Button(p, "Unpin", 88, function()
+            local c = ns.Me()
+            if not c or not p.goal then return end
+            local unpinned = ns.ToggleUnpinned(c, p.goal.id)
+            p.pinBtn.label:SetText(unpinned and "Pin" or "Unpin")
+            ns.Refresh()
+        end)
+        p.pinBtn:SetPoint("TOPLEFT", 60, -180)
+        p.pinBtn:SetScript("OnEnter", function(self)
+            if self.SetBackdropColor then self:SetBackdropColor(0.32, 0.22, 0.08, 1) end
+            if type(GameTooltip) ~= "table" or not GameTooltip.SetOwner then return end
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(p.pinBtn.label:GetText() or "Unpin", GOLD[1], GOLD[2], GOLD[3], 1, true)
+            GameTooltip:AddLine("Unpin tucks the card into the strip on this character. It is not deleted and not sent to the guild.", 0.8, 0.75, 0.6, true)
+            GameTooltip:Show()
+        end)
+        p.pinBtn:SetScript("OnLeave", function(self)
+            if self.SetBackdropColor then self:SetBackdropColor(0.14, 0.11, 0.08, 1) end
+            if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+        end)
         p.info = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        p.info:SetPoint("TOPLEFT", 14, -184)
+        p.info:SetPoint("TOPLEFT", 14, -210)
         p.info:SetWidth(232)
         p.info:SetJustifyH("LEFT")
         p.save = Button(p, "Save", 60, function()
@@ -868,6 +1320,7 @@ function ns.OpenEditor(card)
     p.laneBtn.label:SetText(LaneLabel(g.lane))
     p.done = char.manual[g.id] ~= nil
     p.doneBtn.label:SetText(p.done and "[x] Ticked done" or "[  ] Tick done")
+    p.pinBtn.label:SetText(card.hidden and "Pin" or "Unpin")
     p.reset:SetShown(not g.custom)
     p.info:SetText(g.custom and "Your own card." or
         ("Built-in card. Your changes are saved for this character only; " ..

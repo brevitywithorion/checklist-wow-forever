@@ -1,7 +1,7 @@
 -- Checklist core: namespace, saved data, Forever "First Surname" names, events.
 local addonName, ns = ...
 ns.ADDON = addonName or "Checklist"
-ns.VERSION = "0.1.3"
+ns.VERSION = "0.1.4"
 ns.DATA_VERSION = 1
 ns.NAME_MAX = 48
 ns.TITLE_MAX = 40
@@ -156,14 +156,30 @@ end
 
 function ns.NewChar()
     return { private = false, spec = nil, manual = {}, pins = {}, hidden = {}, custom = {}, edits = {},
-             inbox = {}, cds = {}, weekly = {}, honorTarget = 0, seq = 0 }
+             inbox = {}, cds = {}, weekly = {}, order = {}, honorTarget = 0, seq = 0 }
 end
 
 function ns.FixChar(c)
     if type(c) ~= "table" then c = ns.NewChar() end
     c.private = c.private == true
     if type(c.spec) ~= "string" then c.spec = nil end
-    for _, k in ipairs({ "manual", "pins", "hidden", "custom", "edits", "inbox", "cds", "weekly" }) do Table(c, k) end
+    for _, k in ipairs({ "manual", "pins", "hidden", "custom", "edits", "inbox", "cds", "weekly", "order" }) do Table(c, k) end
+    local drop = {}
+    for lane, list in pairs(c.order) do
+        if type(lane) ~= "string" or not ns.LANE_INDEX[lane] or type(list) ~= "table" then
+            drop[#drop + 1] = lane
+        else
+            local clean, seen = {}, {}
+            for _, id in ipairs(list) do
+                if type(id) == "string" and not seen[id] and id:match("^[%w_]+$") then
+                    seen[id] = true
+                    clean[#clean + 1] = id
+                end
+            end
+            c.order[lane] = clean
+        end
+    end
+    for _, lane in ipairs(drop) do c.order[lane] = nil end
     if type(c.honorTarget) ~= "number" or c.honorTarget < 0 then c.honorTarget = 0 end
     if type(c.seq) ~= "number" then c.seq = 0 end
     return c

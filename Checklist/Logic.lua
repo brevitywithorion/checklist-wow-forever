@@ -308,6 +308,159 @@ function ns.ToggleManual(char, id, now)
     return true
 end
 
+-- Board tuck. Stored on char.hidden (per character, not in the guild packet).
+-- The card stays on the board with its progress; the UI collapses it into the strip.
+-- Returns true when the card is now unpinned.
+function ns.IsUnpinned(char, id)
+    return type(char) == "table" and type(char.hidden) == "table" and char.hidden[id] and true or false
+end
+
+function ns.SetUnpinned(char, id, unpinned)
+    if type(char) ~= "table" or type(id) ~= "string" or id == "" then return nil, "bad card" end
+    if type(char.hidden) ~= "table" then char.hidden = {} end
+    if unpinned then char.hidden[id] = true else char.hidden[id] = nil end
+    return char.hidden[id] == true
+end
+
+function ns.ToggleUnpinned(char, id)
+    return ns.SetUnpinned(char, id, not ns.IsUnpinned(char, id))
+end
+
+-- Default lane order: open cards first, then priority (Hyjal before the rest).
+function ns.DefaultCardLess(a, b)
+    local da, db = a.state == ns.DONE and 1 or 0, b.state == ns.DONE and 1 or 0
+    if da ~= db then return da < db end
+    local ba, bb = a.blocked and 1 or 0, b.blocked and 1 or 0
+    if ba ~= bb then return ba < bb end
+    if (a.pinned ~= nil) ~= (b.pinned ~= nil) then return a.pinned ~= nil end
+    if a.state ~= b.state then return a.state > b.state end
+    local pa, pb = a.goal.prio or 0, b.goal.prio or 0
+    if pa ~= pb then return pa > pb end
+    return tostring(a.id) < tostring(b.id)
+end
+
+local function EnsureOrder(char)
+    if type(char.order) ~= "table" then char.order = {} end
+    return char.order
+end
+
+-- Sort cards in a lane. A saved order wins; cards it doesn't mention follow the default.
+function ns.SortCards(char, lane, cards)
+    local list = char and type(char.order) == "table" and char.order[lane]
+    local rank
+    if type(list) == "table" then
+        rank = {}
+        for i, id in ipairs(list) do
+            if rank[id] == nil then rank[id] = i end
+        end
+    end
+    table.sort(cards, function(a, b)
+        if rank then
+            local ra, rb = rank[a.id], rank[b.id]
+            if ra and rb and ra ~= rb then return ra < rb end
+            if (ra ~= nil) ~= (rb ~= nil) then return ra ~= nil end
+        end
+        return ns.DefaultCardLess(a, b)
+    end)
+    return cards
+end
+
+local function ForgetElsewhere(char, lane, ids)
+    local order = EnsureOrder(char)
+    local keep = {}
+    for _, id in ipairs(ids) do keep[id] = true end
+    for other, list in pairs(order) do
+        if other ~= lane and type(list) == "table" then
+            for i = #list, 1, -1 do
+                if keep[list[i]] then table.remove(list, i) end
+            end
+            if #list == 0 then order[other] = nil end
+        end
+    end
+end
+
+-- visibleIds is the new order of the cards currently shown in the lane.
+-- Tucked cards keep their slots so pinning one back puts it where it was.
+function ns.ApplyVisibleOrder(char, lane, allCards, visibleIds)
+    if type(char) ~= "table" or type(lane) ~= "string" or type(allCards) ~= "table" then return nil, "bad order" end
+    local sorted = {}
+    for i, c in ipairs(allCards) do sorted[i] = c end
+    ns.SortCards(char, lane, sorted)
+    local byId = {}
+    for _, c in ipairs(allCards) do byId[c.id] = true end
+    local visibleSet, queue = {}, {}
+    for _, id in ipairs(visibleIds or {}) do
+        if byId[id] and not visibleSet[id] then
+            visibleSet[id] = true
+            queue[#queue + 1] = id
+        end
+    end
+    local out, qi = {}, 1
+    for _, c in ipairs(sorted) do
+        if not visibleSet[c.id] then
+            out[#out + 1] = c.id
+        else
+            local id = queue[qi]
+            qi = qi + 1
+            if id then out[#out + 1] = id end
+        end
+    end
+    local order = EnsureOrder(char)
+    order[lane] = out
+    ForgetElsewhere(char, lane, out)
+    return out
+end
+
+-- destIndex is the slot in the visible list after the dragged card is lifted (1 = top).
+function ns.PlaceCard(char, lane, allCards, id, destIndex, showHidden)
+    local sorted = {}
+    for i, c in ipairs(allCards) do sorted[i] = c end
+    ns.SortCards(char, lane, sorted)
+    local visible, found = {}, false
+    for _, c in ipairs(sorted) do
+        if c.id == id then found = true end
+        if c.id ~= id and (showHidden or not c.hidden) then visible[#visible + 1] = c.id end
+    end
+    if not found then return nil, "missing" end
+    local dest = tonumber(destIndex) or 1
+    if dest < 1 then dest = 1 end
+    if dest > #visible + 1 then dest = #visible + 1 end
+    table.insert(visible, dest, id)
+    return ns.ApplyVisibleOrder(char, lane, allCards, visible)
+end
+
+-- delta -1 moves up the lane, +1 moves down. showHidden treats tucked cards as in the lane.
+function ns.MoveCard(char, lane, allCards, id, delta, showHidden)
+    local sorted = {}
+    for i, c in ipairs(allCards) do sorted[i] = c end
+    ns.SortCards(char, lane, sorted)
+    local visible, idx = {}, nil
+    for _, c in ipairs(sorted) do
+        if showHidden or not c.hidden then
+            visible[#visible + 1] = c.id
+            if c.id == id then idx = #visible end
+        elseif c.id == id then
+            return nil, "unpinned"
+        end
+    end
+    if not idx then return nil, "missing" end
+    local dest = idx + (delta or 0)
+    if dest < 1 or dest > #visible then return nil, "edge" end
+    table.remove(visible, idx)
+    table.insert(visible, dest, id)
+    return ns.ApplyVisibleOrder(char, lane, allCards, visible)
+end
+
+-- Drop a saved order. lane nil clears every lane. Unpin flags are left alone.
+function ns.ResetOrder(char, lane)
+    if type(char) ~= "table" then return nil end
+    local order = EnsureOrder(char)
+    if lane then order[lane] = nil else
+        for k in pairs(order) do order[k] = nil end
+    end
+    return true
+end
+
 local function NextId(char, prefix)
     char.seq = (char.seq or 0) + 1
     return prefix .. char.seq
@@ -374,7 +527,22 @@ end
 
 function ns.RemoveCustom(char, id)
     for i, c in ipairs(char.custom) do
-        if c.id == id then table.remove(char.custom, i) char.manual[id] = nil return true end
+        if c.id == id then
+            table.remove(char.custom, i)
+            char.manual[id] = nil
+            char.hidden[id] = nil
+            if type(char.order) == "table" then
+                for lane, list in pairs(char.order) do
+                    if type(list) == "table" then
+                        for j = #list, 1, -1 do
+                            if list[j] == id then table.remove(list, j) end
+                        end
+                        if #list == 0 then char.order[lane] = nil end
+                    end
+                end
+            end
+            return true
+        end
     end
     return false
 end

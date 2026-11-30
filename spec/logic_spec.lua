@@ -282,3 +282,101 @@ describe("Editing cards", function()
         assert.equal("empty title", err)
     end)
 end)
+
+local function laneIds(ns, ctx, lane)
+    local cards = ns.BuildBoard(ctx)
+    local list = {}
+    for _, c in ipairs(cards) do
+        if c.lane == lane then list[#list + 1] = c end
+    end
+    ns.SortCards(ctx.char, lane, list)
+    return ids(list)
+end
+
+describe("unpin and order", function()
+    local ns, state, char, ctx
+    before_each(function()
+        ns = fresh()
+        ns.Probe, state = H.probe()
+        char = ns.NewChar()
+        ctx = { char = char, faction = "Alliance", class = "WARRIOR", race = "Human", now = NOW }
+    end)
+
+    it("tucks a card without dropping it or its progress, and stays off the guild packet", function()
+        state.items[16309] = 1
+        local before = ns.EncodeBoard(ns.BuildBoard(ctx), { class = "WARRIOR", spec = "", level = 60 })
+        assert.is_true(ns.SetUnpinned(char, "ony_a", true))
+        assert.is_true(ns.IsUnpinned(char, "ony_a"))
+        local cards, byId = ns.BuildBoard(ctx)
+        assert.equal(ns.DONE, byId.ony_a.state)
+        assert.is_true(byId.ony_a.hidden)
+        assert.is_not_nil(byId.ony_a.goal)
+        local plan = ids(ns.NextThree(cards))
+        for _, id in ipairs(plan) do assert.not_equal("ony_a", id) end
+        local after = ns.EncodeBoard(ns.BuildBoard(ctx), { class = "WARRIOR", spec = "", level = 60 })
+        assert.equal(before, after)
+        assert.is_false(ns.ToggleUnpinned(char, "ony_a"))
+        assert.is_nil(char.hidden.ony_a)
+        local other = ns.NewChar()
+        assert.is_false(ns.IsUnpinned(other, "ony_a"))
+    end)
+
+    local function attune(ns2, ctx2)
+        local lane = {}
+        for _, c in ipairs(ns2.BuildBoard(ctx2)) do
+            if c.lane == "ATTUNE" then lane[#lane + 1] = c end
+        end
+        return lane
+    end
+
+    it("keeps a tucked card's slot when the cards around it move", function()
+        local before = laneIds(ns, ctx, "ATTUNE")
+        assert.equal("hyjal_post", before[1])
+        assert.equal("hyjal_story", before[2])
+        assert.equal("hyjal_staff", before[3])
+        ns.SetUnpinned(char, "hyjal_story", true)
+        assert.truthy(ns.MoveCard(char, "ATTUNE", attune(ns, ctx), "hyjal_post", 1, false))
+        local order = char.order.ATTUNE
+        assert.equal("hyjal_staff", order[1])
+        assert.equal("hyjal_story", order[2])
+        assert.equal("hyjal_post", order[3])
+        assert.is_nil(ns.MoveCard(char, "ATTUNE", attune(ns, ctx), "hyjal_story", 1, false))
+        assert.is_true(ns.ResetOrder(char))
+        assert.is_nil(next(char.order))
+        assert.is_true(ns.IsUnpinned(char, "hyjal_story"))
+        local _, byId = ns.BuildBoard(ctx)
+        assert.is_true(byId.hyjal_story.hidden)
+        assert.not_equal(ns.DONE, byId.hyjal_story.state)
+        assert.equal("hyjal_post", laneIds(ns, ctx, "ATTUNE")[1])
+        assert.is_nil(ns.MoveCard(char, "ATTUNE", attune(ns, ctx), "hyjal_post", -1, false))
+    end)
+
+    it("reorders a custom card among built-in cards", function()
+        local custom = assert(ns.AddCustom(char, "Bring oils", "", nil, "ATTUNE"))
+        assert.truthy(ns.PlaceCard(char, "ATTUNE", attune(ns, ctx), custom.id, 1, false))
+        assert.equal(custom.id, laneIds(ns, ctx, "ATTUNE")[1])
+        ns.SetUnpinned(char, "hyjal_post", true)
+        assert.is_true(ns.ResetOrder(char))
+        assert.is_true(ns.IsUnpinned(char, "hyjal_post"))
+        local restored = laneIds(ns, ctx, "ATTUNE")
+        assert.equal("hyjal_post", restored[1])
+        local at
+        for i, id in ipairs(restored) do if id == custom.id then at = i end end
+        assert.is_true(at ~= nil and at > 1)
+    end)
+
+    it("drops junk from a saved order and forgets a deleted custom card", function()
+        local c = ns.FixChar({ order = { ATTUNE = { "ony_a", "ony_a", 4, "nope!", "hyjal_post" }, GEAR = "x", CUSTOM = { "c1" } } })
+        assert.same({ "ony_a", "hyjal_post" }, c.order.ATTUNE)
+        assert.is_nil(c.order.GEAR)
+        assert.same({ "c1" }, c.order.CUSTOM)
+        c.seq = 5
+        local card = assert(ns.AddCustom(c, "Temp", ""))
+        assert.not_equal("c1", card.id)
+        c.order.CUSTOM = { card.id, "c1" }
+        c.hidden[card.id] = true
+        assert.is_true(ns.RemoveCustom(c, card.id))
+        assert.is_nil(c.hidden[card.id])
+        assert.same({ "c1" }, c.order.CUSTOM)
+    end)
+end)

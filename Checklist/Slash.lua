@@ -11,6 +11,9 @@ local HELP = {
     "/checklist spec <spec> - gear lane spec (e.g. fury, holy, feral-tank)",
     "/checklist honor <amount> - honor target for the PvP lane",
     "/checklist pin <cardId> - pin to Next 3",
+    "/checklist unpin <cardId> - tuck a card into the Unpinned strip (again to pin it back)",
+    "/checklist up <cardId> | down <cardId> - move a card within its lane",
+    "/checklist resetorder - default card order, unpinned cards stay unpinned",
     "/checklist future - show/hide MC and BWL cards",
     "/checklist dump - debug: check every unverified ID, list factions/currencies/lockouts",
     "/checklist probe quest <id> | item <id> - check one ID",
@@ -133,7 +136,28 @@ function ns.Slash(msg)
         ns.Refresh()
     elseif cmd == "pin" then
         if not char or rest == "" then return end
-        ns.Print(ns.TogglePin(char, rest) and ("Pinned " .. rest) or ("Unpinned " .. rest))
+        ns.Print(ns.TogglePin(char, rest) and ("Pinned " .. rest .. " to Next 3") or ("Unpinned " .. rest .. " from Next 3"))
+        ns.Refresh()
+    elseif cmd == "unpin" then
+        if not char or rest == "" then return ns.Print("Use: /checklist unpin <cardId>") end
+        local ctx = ns.MyContext()
+        local _, byId = ns.BuildBoard(ctx)
+        if not byId[rest] then return ns.Print("No card " .. tostring(rest) .. ". Right-click a card > Show ID to find one.") end
+        local unpinned = ns.ToggleUnpinned(char, rest)
+        ns.Print(unpinned and ("Unpinned " .. rest .. ". It is in the Unpinned strip; progress is unchanged.")
+            or ("Pinned " .. rest .. " back onto the board."))
+        ns.Refresh()
+    elseif cmd == "up" or cmd == "down" then
+        if not char or rest == "" then return ns.Print("Use: /checklist " .. cmd .. " <cardId>") end
+        local _, byId = ns.BuildBoard(ns.MyContext())
+        local card = byId[rest]
+        if not card then return ns.Print("No card " .. tostring(rest) .. ". Right-click a card > Show ID to find one.") end
+        ns.ToggleWindow(true)
+        ns.NudgeCard(card, cmd == "up" and -1 or 1)
+    elseif cmd == "resetorder" then
+        if not char then return end
+        ns.ResetOrder(char)
+        ns.Print("Card order reset. Unpinned cards stay unpinned.")
         ns.Refresh()
     elseif cmd == "future" then
         ns.db.options.showFuture = not ns.db.options.showFuture

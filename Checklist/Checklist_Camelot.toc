@@ -2,7 +2,7 @@
 ## Title: Checklist
 ## Notes: Just hit 60? A card board of what to do next, shared with your guild. Reads your progress; it never clicks anything for you.
 ## Author: Orion Wills
-## Version: 0.1.3
+## Version: 0.1.4
 ## X-Curse-Project-ID: 1842896
 ## SavedVariables: ChecklistDB
 ## Category: Quests

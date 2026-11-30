@@ -12,7 +12,12 @@ function ns.MainMenuItems()
         { text = (char and char.private) and "Make this character public" or "Make this character private", disabled = not char,
           func = function() ns.SetPrivate(char, not char.private) ns.Print(char.private and "This character's board is now private." or "This character's board is public.") ns.Hello() ns.Refresh() end },
         { text = "Add custom card", func = function() ns.PromptAddCard() end },
-        { text = (ns.showHidden and "Hide" or "Show") .. " hidden cards", func = function() ns.showHidden = not ns.showHidden ns.Refresh() end },
+        { text = ns.showHidden and "Collapse unpinned cards" or "Show unpinned cards in lanes", func = function() ns.showHidden = not ns.showHidden ns.Refresh() end },
+        { text = "Reset card order", disabled = not char, func = function()
+            ns.ResetOrder(char)
+            ns.Print("Card order reset. Unpinned cards stay unpinned.")
+            ns.Refresh()
+        end },
         { text = (o.showFuture and "Hide" or "Show") .. " future raids (MC, BWL)", func = function() o.showFuture = not o.showFuture ns.Refresh() end },
         { text = o.locked and "Unlock frame" or "Lock frame", func = function() o.locked = not o.locked end },
         { text = "Reset position and size", func = function() ns.ResetFrame() end },

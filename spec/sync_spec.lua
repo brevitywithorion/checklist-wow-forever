@@ -158,4 +158,50 @@ describe("sync debug and status", function()
         ns.HandleMessage("CHKLST", "H\0310.1.3\031Bren Holt\031-\0311", "GUILD", "Bren Holt")
         assert.is_nil(next(ns._partial))
     end)
+
+    it("leaves unpin and card order out of the guild board payload", function()
+        local char = ns.Me()
+        local function lane(key)
+            local list = {}
+            for _, c in ipairs(ns.BuildBoard(ns.MyContext())) do
+                if c.lane == key then list[#list + 1] = c end
+            end
+            return list
+        end
+        local base, baseHash = ns.MyShare()
+        assert.is_true(ns.SetUnpinned(char, "hyjal_post", true))
+        assert.truthy(ns.PlaceCard(char, "ATTUNE", lane("ATTUNE"), "hyjal_staff", 1, false))
+        local same, sameHash = ns.MyShare()
+        assert.equal(base, same)
+        assert.equal(baseHash, sameHash)
+        assert.is_false(ns.SetUnpinned(char, "hyjal_post", false))
+        assert.equal(base, ns.MyShare())
+
+        local custom = assert(ns.AddCustom(char, "Bring oils", "", nil, "ATTUNE"))
+        local withCustom = ns.MyShare()
+        assert.not_equal(base, withCustom)
+        assert.truthy(ns.PlaceCard(char, "ATTUNE", lane("ATTUNE"), custom.id, 1, false))
+        assert.is_true(ns.SetUnpinned(char, custom.id, true))
+        local afterReorder = ns.MyShare()
+        assert.equal(withCustom, afterReorder)
+        assert.is_nil(afterReorder:find("hidden", 1, true))
+        assert.is_true(char.hidden[custom.id])
+        assert.equal(custom.id, char.order.ATTUNE[1])
+
+        local from = #env.sent + 1
+        ns.HandleMessage("CHKLST", "R\031Orion Wills", "WHISPER", "Asha Brightvale")
+        env.run()
+        local parts = {}
+        for i = from, #env.sent do
+            local kind, idx, data = env.sent[i].msg:match("^([A-Z])\031[^\031]*\031[^\031]*\031(%d+)\031%d+\031(.*)$")
+            if kind == "B" then parts[tonumber(idx)] = data end
+        end
+        local wire = table.concat(parts)
+        assert.equal(withCustom, wire)
+        assert.is_nil(wire:find("hidden", 1, true))
+        local decoded = assert(ns.DecodeBoard(wire))
+        assert.is_nil(decoded.hidden)
+        assert.is_nil(decoded.order)
+        assert.is_not_nil(decoded.states.hyjal_post)
+    end)
 end)

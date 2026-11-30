@@ -2,6 +2,11 @@
 
 Checklist is a WoW Forever addon that tracks what to do next on each character, with guild sync and a suggestion inbox.
 
+## v0.1.4 (2026-11-30)
+- Unpin a card to tuck it into an Unpinned strip. The card and its progress stay; click it in the strip to pin it back. Unpin is saved for this character only and is not shared with the guild.
+- Drag a card up or down its lane to reorder it. A gold line shows where it will land. Right-click for Move up and Move down, or use `/checklist up` and `/checklist down`.
+- `/checklist resetorder` puts cards back in the default order (Mount Hyjal first, and so on) and leaves unpinned cards unpinned.
+
 ## v0.1.3 (2026-11-30)
 - Edit any card: right-click a card and choose Edit card to change its title, note, lane or check mark. Built-in cards also get Reset to default and still tick off automatically.
 - New `/checklist debug` command that prints guild sync messages to chat, for troubleshooting.

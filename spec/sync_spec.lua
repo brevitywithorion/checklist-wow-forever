@@ -6,6 +6,7 @@ local function setup()
     _G.time = function() return env.now end
     _G.GetServerTime = nil
     _G.CreateFrame = nil
+    _G.SlashCmdList = {} -- the game provides this global; the addon no longer creates it
     _G.DEFAULT_CHAT_FRAME = { AddMessage = function(_, s) env.prints[#env.prints + 1] = s end }
     -- timers run when the test calls env.run(), so retries can be stepped through
     _G.C_Timer = { After = function(_, fn) env.timers[#env.timers + 1] = fn end, NewTicker = function() return {} end }

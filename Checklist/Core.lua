@@ -1,7 +1,7 @@
 -- Checklist core: namespace, saved data, Forever "First Surname" names, events.
 local addonName, ns = ...
 ns.ADDON = addonName or "Checklist"
-ns.VERSION = "0.1.4"
+ns.VERSION = "0.1.5"
 ns.DATA_VERSION = 1
 ns.NAME_MAX = 48
 ns.TITLE_MAX = 40

@@ -205,7 +205,6 @@ end
 
 SLASH_CHECKLIST1 = "/checklist"
 SLASH_CHECKLIST2 = "/ckl"
-SlashCmdList = SlashCmdList or {}
 SlashCmdList["CHECKLIST"] = function(msg)
     local ok, err = pcall(ns.Slash, msg)
     if not ok then

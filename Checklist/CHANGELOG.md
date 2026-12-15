@@ -2,6 +2,9 @@
 
 Checklist is a WoW Forever addon that tracks what to do next on each character, with guild sync and a suggestion inbox.
 
+## v0.1.5 (2026-12-14)
+- Fixed: Checklist no longer taints the chat box. Typing in raid or party chat could throw "attempt to perform arithmetic on a secret number value (execution tainted by 'Checklist')".
+
 ## v0.1.4 (2026-11-30)
 - Unpin a card to tuck it into an Unpinned strip. The card and its progress stay; click it in the strip to pin it back. Unpin is saved for this character only and is not shared with the guild.
 - Drag a card up or down its lane to reorder it. A gold line shows where it will land. Right-click for Move up and Move down, or use `/checklist up` and `/checklist down`.
